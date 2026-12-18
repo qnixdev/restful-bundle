@@ -367,21 +367,7 @@ final readonly class RequestTransformer
 
                 break;
             case 'enum':
-                if (is_array($value)) {
-                    throw new Exception\ApiWrongDataException(
-                        sprintf("Invalid type of value. Expected type: '%s', '%s' given.", $type, gettype($value)),
-                    );
-                }
-
-                $enum = $instance->getItemType() ?? '';
-
-                if (!is_subclass_of($enum,\BackedEnum::class)) {
-                    throw new Exception\ApiWrongDataException(
-                        "Some of 'BackedEnum::class' itemType is expected for field with type: 'enum'.",
-                    );
-                }
-
-                $value = $enum::from($value);
+                $value = $this->mapEnum($instance, $value);
 
                 break;
             case 'array':
@@ -462,26 +448,7 @@ final readonly class RequestTransformer
                     );
                 }
 
-                $enum = $instance->getItemType() ?? '';
-
-                if (!is_subclass_of($enum, \BackedEnum::class)) {
-                    throw new Exception\ApiWrongDataException(
-                        "Some of 'BackedEnum::class' itemType is expected for field with type: 'array_enum'.",
-                    );
-                }
-
-                /** @var \BackedEnum[]  $value */
-                $value = array_reduce($value, static function (array $res, mixed $item) use ($enum) {
-                    if (is_array($item)) {
-                        throw new Exception\ApiWrongDataException(
-                            sprintf("Invalid type of value. Expected type: 'enum', '%s' given.", gettype($item)),
-                        );
-                    }
-
-                    $res[] = $enum::from($item);
-
-                    return $res;
-                }, []);
+                $value = array_map(fn (mixed $item): \BackedEnum => $this->mapEnum($instance, $item), $value);
 
                 break;
             default:
@@ -491,5 +458,52 @@ final readonly class RequestTransformer
         }
 
         return $value;
+    }
+
+    /**
+     * @throws Exception\ApiWrongDataException
+     */
+    private function mapEnum(Field $instance, mixed $value): \BackedEnum
+    {
+        $enum = $instance->getItemType() ?? '';
+
+        if (!is_subclass_of($enum, \BackedEnum::class)) {
+            throw new Exception\ApiWrongDataException(sprintf(
+                "Some of 'BackedEnum::class' itemType is expected for field with type: '%s'.",
+                $instance->getType(),
+            ));
+        }
+
+        $normalized = $this->normalizeEnumValue($enum, $value);
+        $case = $normalized === null ? null : $enum::tryFrom($normalized);
+
+        if ($case === null) {
+            $given = is_string($value) || is_int($value)
+                ? sprintf("'%s'", $value)
+                : sprintf("type '%s'", get_debug_type($value));
+
+            throw new Exception\ApiWrongDataException(sprintf(
+                "Invalid enum value: %s. Expected one of: '%s'.",
+                $given,
+                implode("', '", array_column($enum::cases(), 'value')),
+            ));
+        }
+
+        return $case;
+    }
+
+    /**
+     * @param class-string<\BackedEnum> $enum
+     */
+    private function normalizeEnumValue(string $enum, mixed $value): int|string|null
+    {
+        $isIntBacked = (new \ReflectionEnum($enum))->getBackingType()?->getName() === 'int';
+
+        return match (true) {
+            $isIntBacked && is_int($value) => $value,
+            $isIntBacked && is_string($value) => filter_var($value, FILTER_VALIDATE_INT, FILTER_NULL_ON_FAILURE),
+            !$isIntBacked && (is_string($value) || is_int($value)) => (string) $value,
+            default => null,
+        };
     }
 }
